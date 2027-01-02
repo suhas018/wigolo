@@ -488,7 +488,7 @@ describe('handleAgent', () => {
         expect(s.markdown_content).toBe('');
       }
       const { countTokens } = await import('../../../src/search/tokens.js');
-      expect(countTokens(JSON.stringify(bounded.data))).toBeLessThanOrEqual(1500);
+      expect(countTokens(JSON.stringify(bounded.data, null, 2))).toBeLessThanOrEqual(500);
     });
 
     it('schema result honours max_tokens_out across the full response', async () => {
@@ -528,7 +528,41 @@ describe('handleAgent', () => {
 
       expect(typeof result.result).toBe('object');
       const { countTokens } = await import('../../../src/search/tokens.js');
-      expect(countTokens(JSON.stringify(result))).toBeLessThanOrEqual(2000);
+      expect(countTokens(JSON.stringify(result, null, 2))).toBeLessThanOrEqual(500);
+    });
+
+    it('rejects a structured result that exceeds max_tokens_out', async () => {
+      const hugeName = 'Oversized widget description '.repeat(300);
+      const oversizedRouter = {
+        fetch: vi.fn().mockResolvedValue({
+          url: 'https://example.com/oversized',
+          finalUrl: 'https://example.com/oversized',
+          html:
+            `<html><head><script type="application/ld+json">` +
+            `${JSON.stringify({ '@context': 'https://schema.org', '@type': 'Thing', name: hugeName })}` +
+            `</script></head><body></body></html>`,
+          contentType: 'text/html',
+          statusCode: 200,
+          method: 'http' as const,
+          headers: {},
+        }),
+      } as unknown as SmartRouter;
+
+      const input: AgentInput = {
+        prompt: 'Extract the widget name',
+        urls: ['https://example.com/oversized'],
+        max_pages: 1,
+        max_tokens_out: 500,
+        schema: { type: 'object', properties: { name: { type: 'string' } } },
+      };
+      const __r = await handleAgent(input, [stubEngine], oversizedRouter);
+      expect(__r.ok).toBe(false);
+      if (__r.ok) return;
+      expect(__r.error).toBe('output_over_budget');
+      expect(__r.stage).toBe('agent');
+      expect(__r.error_reason).toContain('500');
+      const needed = Number(__r.error_reason.match(/needs (\d+) tokens/)?.[1]);
+      expect(needed).toBeGreaterThan(500);
     });
   });
 });

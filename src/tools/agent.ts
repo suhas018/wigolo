@@ -115,7 +115,15 @@ export async function handleAgent(
     // inside max_tokens_out so the agent tool honours the caller's budget
     // for the FULL response, not just the `result` string.
     if (input.max_tokens_out !== undefined) {
-      enforceResponseEnvelope(result, input.max_tokens_out);
+      const overflow = enforceResponseEnvelope(result, input.max_tokens_out);
+      if (overflow !== null) {
+        return {
+          ok: false,
+          error: 'output_over_budget',
+          error_reason: `Response needs ${overflow.requiredTokens} tokens, exceeding max_tokens_out ${input.max_tokens_out}`,
+          stage: 'agent',
+        };
+      }
     }
 
     if (result.error) {
@@ -184,16 +192,21 @@ async function attachEvidence(out: AgentOutput, input: AgentInput): Promise<void
   applySourceMarkdownPolicy(out, input);
 }
 
-// Trim the AgentOutput in-place so the stringified response stays under
-// `maxTokensOut`. Order:
+// Trim the AgentOutput in-place so the pretty-printed response stays under
+// `maxTokensOut` (MCP transports emit JSON.stringify(data, null, 2)). Order:
 //   1. Drop tail evidence (least synthesis value once `result` exists).
 //   2. Drop tail sources (URLs + titles; markdown_content already trimmed).
 //   3. Tighten the `result` cap aggressively as a last resort.
 // Steps[] and timings are preserved so callers retain observability.
-function enforceResponseEnvelope(out: AgentOutput, maxTokensOut: number): void {
-  const measure = () => countTokens(JSON.stringify(out));
+// Returns the remaining required token count when the response still cannot
+// fit (for example an oversized structured result), otherwise null.
+function enforceResponseEnvelope(
+  out: AgentOutput,
+  maxTokensOut: number,
+): { requiredTokens: number } | null {
+  const measure = () => countTokens(JSON.stringify(out, null, 2));
 
-  if (measure() <= maxTokensOut) return;
+  if (measure() <= maxTokensOut) return null;
 
   if (out.evidence && out.evidence.length > 0) {
     while (out.evidence.length > 0 && measure() > maxTokensOut) {
@@ -202,13 +215,13 @@ function enforceResponseEnvelope(out: AgentOutput, maxTokensOut: number): void {
     if (out.evidence.length === 0) delete (out as { evidence?: EvidenceItem[] }).evidence;
   }
 
-  if (measure() <= maxTokensOut) return;
+  if (measure() <= maxTokensOut) return null;
 
   while (out.sources.length > 0 && measure() > maxTokensOut) {
     out.sources.pop();
   }
 
-  if (measure() <= maxTokensOut) return;
+  if (measure() <= maxTokensOut) return null;
 
   if (typeof out.result === 'string' && out.result.length > 0) {
     // Allow shrinking room equal to the current overshoot from `result`.
@@ -217,6 +230,9 @@ function enforceResponseEnvelope(out: AgentOutput, maxTokensOut: number): void {
     const target = Math.max(0, currentTokens - overshoot - 20);
     out.result = applyOutputBudget(out.result, { maxTokensOut: target });
   }
+
+  const requiredTokens = measure();
+  return requiredTokens <= maxTokensOut ? null : { requiredTokens };
 }
 
 function invalidInput(error_reason: string): StageResult<AgentOutput> {
