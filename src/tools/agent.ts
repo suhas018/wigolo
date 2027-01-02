@@ -94,6 +94,15 @@ export async function handleAgent(
     );
     result.response_time_ms = Date.now() - _start;
 
+    if (result.error) {
+      return {
+        ok: false,
+        error: result.error,
+        error_reason: result.error,
+        stage: 'agent',
+      };
+    }
+
     // Schema successes keep the structured object intact and skip evidence.
     // A schema rejection falls back to a string result and uses the normal
     // evidence path. Both paths still honour include_full_markdown and the
@@ -126,14 +135,6 @@ export async function handleAgent(
       }
     }
 
-    if (result.error) {
-      return {
-        ok: false,
-        error: result.error,
-        error_reason: result.error,
-        stage: 'agent',
-      };
-    }
     return { ok: true, data: result };
   } catch (err) {
     log.error('agent handler failed', {
@@ -223,12 +224,33 @@ function enforceResponseEnvelope(
 
   if (measure() <= maxTokensOut) return null;
 
+  // Optional observability metadata can dominate a tiny budget. Drop it
+  // before discarding a usable answer or rejecting a small structured result.
+  if (out.warning !== undefined) {
+    delete out.warning;
+    if (measure() <= maxTokensOut) return null;
+  }
+  if (out.steps !== undefined) {
+    delete (out as Partial<AgentOutput>).steps;
+    if (measure() <= maxTokensOut) return null;
+  }
+  if (out.response_time_ms !== undefined) {
+    delete out.response_time_ms;
+    if (measure() <= maxTokensOut) return null;
+  }
+
   if (typeof out.result === 'string' && out.result.length > 0) {
     // Allow shrinking room equal to the current overshoot from `result`.
-    const overshoot = measure() - maxTokensOut;
-    const currentTokens = countTokens(out.result);
-    const target = Math.max(0, currentTokens - overshoot - 20);
-    out.result = applyOutputBudget(out.result, { maxTokensOut: target });
+    // Re-check after truncation because JSON layout and token boundaries can
+    // shift the measured total slightly.
+    for (let attempt = 0; attempt < 8 && measure() > maxTokensOut; attempt++) {
+      const overshoot = measure() - maxTokensOut;
+      const currentTokens = countTokens(out.result);
+      const target = Math.max(0, currentTokens - overshoot - 10);
+      const next = applyOutputBudget(out.result, { maxTokensOut: target });
+      if (next === out.result) break;
+      out.result = next;
+    }
   }
 
   const requiredTokens = measure();

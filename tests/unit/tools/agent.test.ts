@@ -531,6 +531,20 @@ describe('handleAgent', () => {
       expect(countTokens(JSON.stringify(result, null, 2))).toBeLessThanOrEqual(500);
     });
 
+    it('keeps a free-text answer within a small budget by dropping optional metadata', async () => {
+      const input: AgentInput = {
+        prompt: 'Find CRM pricing',
+        max_tokens_out: 150,
+      };
+      const __r = await handleAgent(input, [stubEngine], stubRouter);
+      expect(__r.ok).toBe(true);
+      if (!__r.ok) return;
+      const { countTokens } = await import('../../../src/search/tokens.js');
+      expect(countTokens(JSON.stringify(__r.data, null, 2))).toBeLessThanOrEqual(150);
+      expect(typeof __r.data.result).toBe('string');
+      expect(__r.data.result.length).toBeGreaterThan(0);
+    });
+
     it('rejects a structured result that exceeds max_tokens_out', async () => {
       const hugeName = 'Oversized widget description '.repeat(300);
       const oversizedRouter = {
